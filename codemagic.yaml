@@ -73,9 +73,15 @@ workflows:
           /usr/bin/unzip -t "$CM_BUILD_DIR/build/LiveContainer-unsigned.ipa"
           /usr/bin/unzip -l "$CM_BUILD_DIR/build/LiveContainer-unsigned.ipa" | grep -E "Payload/LiveContainer.app/(Info.plist|LiveContainer)$"
 
+          # Create one downloadable ZIP containing the IPA artifact.
+          (cd "$CM_BUILD_DIR/build" && /usr/bin/zip -qry "LiveContainer-artifacts.zip" "LiveContainer-unsigned.ipa")
+          /usr/bin/unzip -t "$CM_BUILD_DIR/build/LiveContainer-artifacts.zip"
+
           echo "Unsigned IPA packaging verification: PASS"
+          echo "Artifact ZIP verification: PASS"
           echo "This IPA is not signed and must be signed/installed with a compatible sideloading method."
 
     artifacts:
+      - build/LiveContainer-artifacts.zip
       - build/LiveContainer-unsigned.ipa
       - build/DerivedData/Build/Products/Release-iphoneos/LiveContainer.app
