@@ -1,6 +1,6 @@
 workflows:
   livecontainer-bypass-ramlimit-unsigned:
-    name: LiveContainer BypassRAMLimit - Unsigned IPA
+    name: LiveContainer + SideStore IPA
     max_build_duration: 120
     instance_type: mac_mini_m2
 
@@ -20,6 +20,21 @@ workflows:
         BUILD_CONFIGURATION: "Release"
 
     scripts:
+      - name: Install packaging tools
+        script: |
+          set -euo pipefail
+          if ! command -v brew >/dev/null 2>&1; then
+            echo "ERROR: Homebrew is not available on this runner."
+            exit 1
+          fi
+          brew list ldid >/dev/null 2>&1 || brew install ldid
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify" \
+            -o "$CM_BUILD_DIR/dylibify"
+          chmod +x "$CM_BUILD_DIR/dylibify"
+          ldid -h >/dev/null 2>&1 || true
+          echo "Packaging tools ready."
+
       - name: Checkout submodules
         script: |
           set -euo pipefail
@@ -33,7 +48,7 @@ workflows:
             -project "$XCODE_PROJECT" \
             -scheme "$XCODE_SCHEME"
 
-      - name: Build device app without signing
+      - name: Build LiveContainer device app
         script: |
           set -euo pipefail
           xcodebuild \
@@ -49,39 +64,150 @@ workflows:
             DEVELOPMENT_TEAM="" \
             build
 
-      - name: Package and verify unsigned IPA
+      - name: Integrate SideStore and package IPAs
         script: |
           set -euo pipefail
-          PRODUCTS="$CM_BUILD_DIR/build/DerivedData/Build/Products/Release-iphoneos"
-          APP_PATH="$PRODUCTS/LiveContainer.app"
 
-          if [ ! -d "$APP_PATH" ]; then
-            echo "ERROR: LiveContainer.app was not produced at $APP_PATH"
-            find "$PRODUCTS" -maxdepth 2 -print || true
+          BUILD_ROOT="$CM_BUILD_DIR/build"
+          PRODUCTS="$BUILD_ROOT/DerivedData/Build/Products/Release-iphoneos"
+          APP_PATH="$PRODUCTS/LiveContainer.app"
+          WORK="$BUILD_ROOT/side-load-work"
+          PAYLOAD="$WORK/Payload"
+          TMP="$WORK/tmp"
+          DYLIBIFY="$CM_BUILD_DIR/dylibify"
+
+          test -d "$APP_PATH" || {
+            echo "ERROR: LiveContainer.app not found: $APP_PATH"
+            find "$PRODUCTS" -maxdepth 3 -print || true
             exit 1
+          }
+          test -f ".github/sidelc/LCAppInfo.plist"
+          test -f ".github/sidelc/LiveWidgetExtension_adhoc.xml"
+          test -x "$DYLIBIFY"
+
+          rm -rf "$WORK"
+          mkdir -p "$PAYLOAD" "$TMP"
+          ditto "$APP_PATH" "$PAYLOAD/LiveContainer.app"
+
+          APP="$PAYLOAD/LiveContainer.app"
+          FRAMEWORKS="$APP/Frameworks"
+          test -d "$FRAMEWORKS/SideStoreSupport.framework" || {
+            echo "ERROR: SideStoreSupport.framework is missing from LiveContainer.app"
+            exit 1
+          }
+
+          # Keep the original LiveContainer IPA as a separate artifact.
+          mv "$FRAMEWORKS/SideStoreSupport.framework" "$TMP/SideStoreSupport.framework"
+          (cd "$WORK" && /usr/bin/zip -qry "$BUILD_ROOT/LiveContainer.ipa" Payload -x "._*" -x ".DS_Store" -x "__MACOSX")
+          mv "$TMP/SideStoreSupport.framework" "$FRAMEWORKS/SideStoreSupport.framework"
+
+          # Add SideStore URL schemes, intents, and Settings toggle.
+          /usr/libexec/PlistBuddy -c 'Add :ALTAppGroups array' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Add :ALTAppGroups: string group.com.SideStore.SideStore' "$APP/Info.plist"
+
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1 dict" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLName string com.kdt.livecontainer.sidestoreurlscheme" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLSchemes array" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLSchemes:0 string sidestore" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:2 dict" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:2:CFBundleURLName string com.kdt.livecontainer.sidestorebackupurlscheme" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:2:CFBundleURLSchemes array" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:2:CFBundleURLSchemes:0 string sidestore-com.kdt.livecontainer" "$APP/Info.plist"
+
+          /usr/libexec/PlistBuddy -c "Add :INIntentsSupported array" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :INIntentsSupported:0 string RefreshAllIntent" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :INIntentsSupported:1 string ViewAppIntent" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :NSUserActivityTypes array" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :NSUserActivityTypes:0 string RefreshAllIntent" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :NSUserActivityTypes:1 string ViewAppIntent" "$APP/Info.plist"
+
+          SETTINGS="$APP/Settings.bundle/Root.plist"
+          test -f "$SETTINGS" || {
+            echo "ERROR: Settings.bundle/Root.plist is missing"
+            exit 1
+          }
+          /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Type string PSToggleSwitchSpecifier" "$SETTINGS"
+          /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Title string Open SideStore" "$SETTINGS"
+          /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Key string LCOpenSideStore" "$SETTINGS"
+          /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:DefaultValue bool false" "$SETTINGS"
+
+          # Download SideStore nightly IPA and convert its app executable into a dylib.
+          mkdir -p "$TMP/sidestore"
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa" \
+            -o "$TMP/SideStore.ipa"
+          ditto -x -k "$TMP/SideStore.ipa" "$TMP/sidestore"
+          SIDESTORE_APP="$TMP/sidestore/Payload/SideStore.app"
+          test -d "$SIDESTORE_APP" || {
+            echo "ERROR: SideStore.app not found inside nightly IPA"
+            find "$TMP/sidestore" -maxdepth 4 -print || true
+            exit 1
+          }
+
+          mv "$SIDESTORE_APP" "$FRAMEWORKS/SideStoreApp.framework"
+          SIDESTORE_FRAMEWORK="$FRAMEWORKS/SideStoreApp.framework"
+          test -f "$SIDESTORE_FRAMEWORK/SideStore"
+          "$DYLIBIFY" "$SIDESTORE_FRAMEWORK/SideStore" "$SIDESTORE_FRAMEWORK/SideStore.dylib"
+          rm "$SIDESTORE_FRAMEWORK/SideStore"
+          mv "$SIDESTORE_FRAMEWORK/SideStore.dylib" "$SIDESTORE_FRAMEWORK/SideStore"
+          ldid -S"" "$SIDESTORE_FRAMEWORK/SideStore"
+          cp ".github/sidelc/LCAppInfo.plist" "$SIDESTORE_FRAMEWORK/"
+
+          # Copy App Intents metadata into the host app.
+          test -f "$SIDESTORE_FRAMEWORK/Intents.intentdefinition"
+          test -f "$SIDESTORE_FRAMEWORK/ViewApp.intentdefinition"
+          cp "$SIDESTORE_FRAMEWORK/Intents.intentdefinition" "$APP/"
+          cp "$SIDESTORE_FRAMEWORK/ViewApp.intentdefinition" "$APP/"
+          if [ -d "$SIDESTORE_FRAMEWORK/Metadata.appintents" ]; then
+            cp -R "$SIDESTORE_FRAMEWORK/Metadata.appintents" "$APP/Metadata.appintents"
+            ACTIONS_DATA="$APP/Metadata.appintents/extract.actionsdata"
+            if [ -f "$ACTIONS_DATA" ]; then
+              sed -i '' 's/9SideStore20RefreshAllAppsIntentV/16SideStoreSupport20RefreshAllAppsIntentV/g' "$ACTIONS_DATA"
+              sed -i '' 's/9SideStore26RefreshAllAppsWidgetIntentV/16SideStoreSupport26RefreshAllAppsWidgetIntentV/g' "$ACTIONS_DATA"
+            fi
+          else
+            echo "WARNING: SideStore Metadata.appintents directory not present; continuing without metadata copy."
           fi
 
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP_PATH/Info.plist"
+          # Move and rename the SideStore widget extension.
+          WIDGET_SOURCE="$SIDESTORE_FRAMEWORK/PlugIns/AltWidgetExtension.appex"
+          WIDGET_DEST="$APP/PlugIns/LiveWidgetExtension.appex"
+          test -d "$WIDGET_SOURCE" || {
+            echo "ERROR: AltWidgetExtension.appex missing from SideStore framework"
+            exit 1
+          }
+          mkdir -p "$APP/PlugIns"
+          mv "$WIDGET_SOURCE" "$WIDGET_DEST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.livecontainer.LiveWidget" "$WIDGET_DEST/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable LiveWidgetExtension" "$WIDGET_DEST/Info.plist"
+          mv "$WIDGET_DEST/AltWidgetExtension" "$WIDGET_DEST/LiveWidgetExtension"
 
-          mkdir -p "$CM_BUILD_DIR/build/package/Payload"
-          ditto "$APP_PATH" "$CM_BUILD_DIR/build/package/Payload/LiveContainer.app"
+          # Remove stale signatures and ad-hoc sign the embedded widget executable.
+          find "$PAYLOAD" -type d -name "_CodeSignature" -prune -exec rm -rf {} +
+          ldid -S.github/sidelc/LiveWidgetExtension_adhoc.xml "$WIDGET_DEST/LiveWidgetExtension"
 
-          mkdir -p "$CM_BUILD_DIR/build"
-          (cd "$CM_BUILD_DIR/build/package" && /usr/bin/zip -qry "$CM_BUILD_DIR/build/LiveContainer-unsigned.ipa" Payload)
+          # Verify required integrated components before packaging.
+          test -d "$FRAMEWORKS/SideStoreSupport.framework"
+          test -d "$FRAMEWORKS/SideStoreApp.framework"
+          test -f "$FRAMEWORKS/SideStoreApp.framework/SideStore"
+          test -d "$WIDGET_DEST"
+          /usr/libexec/PlistBuddy -c "Print :ALTAppGroups" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes" "$APP/Info.plist"
 
-          /usr/bin/unzip -t "$CM_BUILD_DIR/build/LiveContainer-unsigned.ipa"
-          /usr/bin/unzip -l "$CM_BUILD_DIR/build/LiveContainer-unsigned.ipa" | grep -E "Payload/LiveContainer.app/(Info.plist|LiveContainer)$"
+          (cd "$WORK" && /usr/bin/zip -qry "$BUILD_ROOT/LiveContainer+SideStore.ipa" Payload -x "._*" -x ".DS_Store" -x "__MACOSX")
+          /usr/bin/unzip -t "$BUILD_ROOT/LiveContainer.ipa"
+          /usr/bin/unzip -t "$BUILD_ROOT/LiveContainer+SideStore.ipa"
 
-          # Create one downloadable ZIP containing the IPA artifact.
-          (cd "$CM_BUILD_DIR/build" && /usr/bin/zip -qry "LiveContainer-artifacts.zip" "LiveContainer-unsigned.ipa")
-          /usr/bin/unzip -t "$CM_BUILD_DIR/build/LiveContainer-artifacts.zip"
+          # One ZIP containing both the base IPA and integrated SideStore IPA.
+          (cd "$BUILD_ROOT" && /usr/bin/zip -qry "LiveContainer-SideStore-artifacts.zip" "LiveContainer.ipa" "LiveContainer+SideStore.ipa")
+          /usr/bin/unzip -t "$BUILD_ROOT/LiveContainer-SideStore-artifacts.zip"
 
-          echo "Unsigned IPA packaging verification: PASS"
-          echo "Artifact ZIP verification: PASS"
-          echo "This IPA is not signed and must be signed/installed with a compatible sideloading method."
+          echo "Base IPA: PASS"
+          echo "LiveContainer + SideStore IPA: PASS"
+          echo "Artifact ZIP: PASS"
+          echo "NOTE: ldid ad-hoc signing is not Apple provisioning-profile signing."
 
     artifacts:
-      - build/LiveContainer-artifacts.zip
-      - build/LiveContainer-unsigned.ipa
-      - build/DerivedData/Build/Products/Release-iphoneos/LiveContainer.app
+      - build/LiveContainer-SideStore-artifacts.zip
+      - build/LiveContainer+SideStore.ipa
+      - build/LiveContainer.ipa
