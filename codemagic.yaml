@@ -42,7 +42,6 @@ workflows:
       - name: Audit and bundle artifacts
         script: |
           set -euo pipefail
-          APP="$ARCHIVE_PATH.xcarchive/Products/Applications/LiveContainer.app"
           REPORT="bypass-ramlimit-build-audit.txt"
 
           {
@@ -58,20 +57,18 @@ workflows:
             ! grep -q 'bzero(map' BypassRAMLimit/BypassRAMLimit.m
             echo "PASS: mapped regions are not bulk-zeroed"
             echo
-            echo "ARCHIVE CHECKS"
-            test -d "$APP/Frameworks/BypassRAMLimit.framework"
-            echo "PASS: BypassRAMLimit.framework is embedded in archive"
-            test -d "$APP/PlugIns/LiveProcess.appex"
-            echo "PASS: LiveProcess extension is embedded in archive"
-            plutil -lint entitlements.xml
-            plutil -lint LiveProcess/LiveProcess.entitlements
-            echo "PASS: entitlement source plists parse"
-            echo
             echo "PACKAGE CHECKS"
             test -s "$XCODE_SCHEME.ipa"
             test -s "$XCODE_SCHEME+SideStore.ipa"
             unzip -t "$XCODE_SCHEME.ipa" >/dev/null
             unzip -t "$XCODE_SCHEME+SideStore.ipa" >/dev/null
+            unzip -Z1 "$XCODE_SCHEME.ipa" | grep -q 'Payload/LiveContainer.app/Frameworks/BypassRAMLimit.framework/'
+            echo "PASS: BypassRAMLimit.framework is present in the base IPA"
+            unzip -Z1 "$XCODE_SCHEME.ipa" | grep -q 'Payload/LiveContainer.app/PlugIns/LiveProcess.appex/'
+            echo "PASS: LiveProcess extension is present in the base IPA"
+            plutil -lint entitlements.xml
+            plutil -lint LiveProcess/LiveProcess.entitlements
+            echo "PASS: entitlement source plists parse"
             echo "PASS: both IPA archives are structurally valid"
             echo
             echo "LIMITATIONS"
