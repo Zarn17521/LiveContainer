@@ -62,9 +62,10 @@ workflows:
             test -s "$XCODE_SCHEME+SideStore.ipa"
             unzip -t "$XCODE_SCHEME.ipa" >/dev/null
             unzip -t "$XCODE_SCHEME+SideStore.ipa" >/dev/null
-            unzip -Z1 "$XCODE_SCHEME.ipa" | grep -q 'Payload/LiveContainer.app/Frameworks/BypassRAMLimit.framework/'
+            unzip -Z1 "$XCODE_SCHEME.ipa" > ipa-contents.txt
+            grep -q 'Payload/LiveContainer.app/Frameworks/BypassRAMLimit.framework/' ipa-contents.txt
             echo "PASS: BypassRAMLimit.framework is present in the base IPA"
-            unzip -Z1 "$XCODE_SCHEME.ipa" | grep -q 'Payload/LiveContainer.app/PlugIns/LiveProcess.appex/'
+            grep -q 'Payload/LiveContainer.app/PlugIns/LiveProcess.appex/' ipa-contents.txt
             echo "PASS: LiveProcess extension is present in the base IPA"
             plutil -lint entitlements.xml
             plutil -lint LiveProcess/LiveProcess.entitlements
