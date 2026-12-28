@@ -360,9 +360,16 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         symlink(target.UTF8String, tweakLoaderPath.UTF8String);
     }
 
-    if (true) { // TODO: pref bypass limit...
-        if (dlopen("@rpath/BypassRAMLimit.framework/BypassRAMLimit", RTLD_LAZY)) {
+    // Keep the experimental shared-memory payload opt-in. It is disabled by
+    // default because mapping shared memory does not establish a guest heap
+    // backing or prove that iOS granted an increased memory limit.
+    if ([NSUserDefaults.lcSharedDefaults boolForKey:@"LCEnableBypassRAMLimit"]) {
+        void *payloadHandle = dlopen("@rpath/BypassRAMLimit.framework/BypassRAMLimit",
+                                     RTLD_NOW | RTLD_LOCAL);
+        if (payloadHandle) {
             [NSExtension spawnBypassRAMLimitPayload];
+        } else {
+            NSLog(@"BypassRAMLimit: unable to load payload: %s", dlerror());
         }
     }
 
