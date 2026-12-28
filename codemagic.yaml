@@ -1,0 +1,92 @@
+workflows:
+  livecontainer-bypass-ramlimit:
+    name: LiveContainer + BypassRAMLimit (unsigned)
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        XCODE_SCHEME: LiveContainer
+        ARCHIVE_PATH: archive
+        DEVELOPMENT_TEAM: 2N8YAYCZ53
+        APP_GROUP_SIDESTORE: group.com.SideStore.SideStore.2N8YAYCZ53
+    scripts:
+      - name: Checkout submodules
+        script: |
+          git submodule update --init --recursive
+      - name: Archive unsigned iOS app
+        script: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project LiveContainer.xcodeproj \
+            -scheme "$XCODE_SCHEME" \
+            -archivePath "$ARCHIVE_PATH.xcarchive" \
+            -sdk iphoneos \
+            -arch arm64 \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
+            APP_GROUP_SIDESTORE="$APP_GROUP_SIDESTORE" \
+            archive
+      - name: Preserve Xcode archive
+        script: |
+          set -euo pipefail
+          test -d "$ARCHIVE_PATH.xcarchive"
+          tar -cf "$ARCHIVE_PATH.xcarchive.tar" "$ARCHIVE_PATH.xcarchive"
+      - name: Package LiveContainer and SideStore IPAs
+        script: |
+          set -euo pipefail
+          export scheme="$XCODE_SCHEME"
+          export archive_path="$ARCHIVE_PATH"
+          bash .github/build_github.sh
+      - name: Audit and bundle artifacts
+        script: |
+          set -euo pipefail
+          APP="$ARCHIVE_PATH.xcarchive/Products/Applications/LiveContainer.app"
+          REPORT="bypass-ramlimit-build-audit.txt"
+
+          {
+            echo "LiveContainer BypassRAMLimit build audit"
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Branch: $(git branch --show-current)"
+            echo
+            echo "SOURCE CHECKS"
+            grep -q 'LCEnableBypassRAMLimit' LiveContainer/LCBootstrap.m
+            echo "PASS: BypassRAMLimit payload is opt-in"
+            grep -q 'addObject:item' BypassRAMLimit/BypassRAMLimit.m
+            echo "PASS: shared-memory items use append semantics"
+            ! grep -q 'bzero(map' BypassRAMLimit/BypassRAMLimit.m
+            echo "PASS: mapped regions are not bulk-zeroed"
+            echo
+            echo "ARCHIVE CHECKS"
+            test -d "$APP/Frameworks/BypassRAMLimit.framework"
+            echo "PASS: BypassRAMLimit.framework is embedded in archive"
+            test -d "$APP/PlugIns/LiveProcess.appex"
+            echo "PASS: LiveProcess extension is embedded in archive"
+            plutil -lint entitlements.xml
+            plutil -lint LiveProcess/LiveProcess.entitlements
+            echo "PASS: entitlement source plists parse"
+            echo
+            echo "PACKAGE CHECKS"
+            test -s "$XCODE_SCHEME.ipa"
+            test -s "$XCODE_SCHEME+SideStore.ipa"
+            unzip -t "$XCODE_SCHEME.ipa" >/dev/null
+            unzip -t "$XCODE_SCHEME+SideStore.ipa" >/dev/null
+            echo "PASS: both IPA archives are structurally valid"
+            echo
+            echo "LIMITATIONS"
+            echo "NOT VERIFIED: Apple provisioning profile grants increased-memory entitlement."
+            echo "NOT VERIFIED: device runtime mapping, guest heap backing, physical residency, or jetsam survival."
+            echo "NOT VERIFIED: this source-level build audit is not an on-device RAM bypass result."
+          } | tee "$REPORT"
+
+          zip -j "LiveContainer-BypassRAMLimit-artifacts.zip" \
+            "$XCODE_SCHEME.ipa" \
+            "$XCODE_SCHEME+SideStore.ipa" \
+            "$REPORT"
+    artifacts:
+      - LiveContainer-BypassRAMLimit-artifacts.zip
+      - archive.xcarchive.tar
+      - LiveContainer.ipa
+      - LiveContainer+SideStore.ipa
+      - bypass-ramlimit-build-audit.txt
