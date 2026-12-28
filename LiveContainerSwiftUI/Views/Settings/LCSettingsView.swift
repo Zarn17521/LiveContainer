@@ -67,6 +67,7 @@ struct LCSettingsView: View {
     @AppStorage("LCSelected32BitEmulator", store: LCUtils.appGroupUserDefault) var selected32BitEmulator : String = ""
     @AppStorage("LCKeepSelectedWhenQuit") var keepSelectedWhenQuit = false
     @AppStorage("LCWaitForDebugger") var waitForDebugger = false
+    @AppStorage("LCEnableBypassRAMLimit", store: LCUtils.appGroupUserDefault) var enableBypassRAMLimit = false
     @AppStorage("LCSharePrivateDataWithLiveProcess") var sharePrivateDataWithLiveProcess = false
     @AppStorage("BKNoWatchdogs") var disableLiveProcessWatchdog = false
     
@@ -218,6 +219,14 @@ struct LCSettingsView: View {
                     Text("lc.settings.JitDesc".loc)
                 }
                 
+                Section {
+                    Toggle(isOn: $enableBypassRAMLimit) {
+                        Text("Enable experimental shared-memory payload")
+                    }
+                } footer: {
+                    Text("Experimental: takes effect when launching a guest app. Shared-memory mapping alone does not prove guest heap backing or an increased iOS memory limit.")
+                }
+
                 Section {
                     Picker(selection: $selected32BitEmulator) {
                         ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
