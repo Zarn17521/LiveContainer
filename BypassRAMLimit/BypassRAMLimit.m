@@ -59,7 +59,6 @@ int main(void) {
         }
 
         LCShmemItem *item = [LCShmemItem itemWithMemory:memory];
-        xpc_release(memory);
         if (!item) {
             NSLog(@"BypassRAMLimit: could not create extension item at region %lu", (unsigned long)i);
             vm_deallocate(mach_task_self(), address, kRegionSize);
@@ -87,7 +86,7 @@ int main(void) {
 + (instancetype)itemWithMemory:(xpc_object_t)mem {
     if (!mem) return nil;
     LCShmemItem *item = [self new];
-    item.userInfo = @{@"shmem": (__bridge id)mem};
+    item.userInfo = @{@"shmem": mem};
     return item;
 }
 
@@ -101,7 +100,7 @@ int main(void) {
         xpc_object_t memory = [(NSXPCCoder *)coder
             decodeXPCObjectOfType:XPC_TYPE_SHMEM forKey:@"shmem"];
         if (!memory) return nil;
-        self.userInfo = @{@"shmem": (__bridge id)memory};
+        self.userInfo = @{@"shmem": memory};
     }
     return self;
 }
@@ -117,7 +116,7 @@ int main(void) {
 }
 
 - (xpc_object_t)memory {
-    return (__bridge xpc_object_t)self.userInfo[@"shmem"];
+    return self.userInfo[@"shmem"];
 }
 @end
 
